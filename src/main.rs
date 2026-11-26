@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod system_indicator;
 mod tray;
 
 use config::{Config, SwitchMethod};
