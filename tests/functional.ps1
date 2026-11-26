@@ -65,6 +65,9 @@ public static class NativeMethods
         public int bottom;
     }
 
+    [DllImport("user32.dll")]
+    public static extern bool PostThreadMessage(uint threadId, uint message, UIntPtr wParam, IntPtr lParam);
+
     [DllImport("shell32.dll", PreserveSig = true)]
     public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
 }
@@ -153,6 +156,17 @@ function Start-CapsSwitch {
     Wait-Until { Test-TrayIcon } 'the CapsSwitch notification icon'
 }
 
+function Stop-CapsSwitchGracefully {
+    $window = [CapsSwitch.NativeMethods]::FindWindow('CapsSwitchMessageTarget', [NullString]::Value)
+    Assert-True ($window -ne [IntPtr]::Zero) 'The CapsSwitch message window was not found.'
+
+    $processId = [uint32]0
+    $threadId = [CapsSwitch.NativeMethods]::GetWindowThreadProcessId($window, [ref]$processId)
+    $posted = [CapsSwitch.NativeMethods]::PostThreadMessage($threadId, 0x0012, [UIntPtr]::Zero, [IntPtr]::Zero)
+    Assert-True $posted 'Failed to post WM_QUIT to CapsSwitch.'
+    Wait-Until { $script:app.HasExited } 'CapsSwitch to exit gracefully'
+}
+
 function Get-NotepadLayout {
     $processId = [uint32]0
     $threadId = [CapsSwitch.NativeMethods]::GetWindowThreadProcessId($notepad.MainWindowHandle, [ref]$processId)
@@ -205,6 +219,17 @@ try {
     Wait-Until {
         [CapsSwitch.NativeMethods]::GetForegroundWindow() -eq $notepad.MainWindowHandle
     } 'Notepad to return to the foreground'
+
+    Write-Host 'Checking graceful tray-menu shutdown and restart'
+    Stop-CapsSwitchGracefully
+    Start-CapsSwitch
+
+    Start-Sleep -Milliseconds 500
+    [CapsSwitch.NativeMethods]::ShowWindowAsync($notepad.MainWindowHandle, 9) | Out-Null
+    [CapsSwitch.NativeMethods]::SetForegroundWindow($notepad.MainWindowHandle) | Out-Null
+    Wait-Until {
+        [CapsSwitch.NativeMethods]::GetForegroundWindow() -eq $notepad.MainWindowHandle
+    } 'Notepad to return to the foreground after restart'
 
     Write-Host 'Checking Caps Lock layout switching and suppression'
     Assert-True (([CapsSwitch.NativeMethods]::GetKeyState(0x14) -band 1) -eq 0) 'Caps Lock was already enabled before the test.'

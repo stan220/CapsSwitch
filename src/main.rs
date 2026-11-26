@@ -110,35 +110,40 @@ fn configure_autostart(enabled: bool) {
     let _ = command.creation_flags(CREATE_NO_WINDOW.0).status();
 }
 
-fn next_keyboard_layout() -> Option<(HWND, HKL)> {
+pub(crate) fn keyboard_layouts() -> Vec<HKL> {
     unsafe {
-        let window = GetForegroundWindow();
-        if window.0.is_null() {
-            return None;
-        }
-
-        let thread_id = GetWindowThreadProcessId(window, None);
-        let current = GetKeyboardLayout(thread_id);
         let count = GetKeyboardLayoutList(None);
-        if count <= 1 {
-            return None;
+        if count <= 0 {
+            return Vec::new();
         }
 
         let mut layouts = vec![HKL::default(); count as usize];
         let count = GetKeyboardLayoutList(Some(&mut layouts)).max(0) as usize;
         layouts.truncate(count);
-        if layouts.len() <= 1 {
-            return None;
-        }
-
-        let next = layouts
-            .iter()
-            .position(|layout| layout.0 == current.0)
-            .map(|index| layouts[(index + 1) % layouts.len()])
-            .unwrap_or(layouts[0]);
-
-        Some((window, next))
+        layouts
     }
+}
+
+fn next_keyboard_layout() -> Option<(HWND, HKL)> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.0.is_null() {
+        return None;
+    }
+
+    let thread_id = unsafe { GetWindowThreadProcessId(window, None) };
+    let current = unsafe { GetKeyboardLayout(thread_id) };
+    let layouts = keyboard_layouts();
+    if layouts.len() <= 1 {
+        return None;
+    }
+
+    let next = layouts
+        .iter()
+        .position(|layout| layout.0 == current.0)
+        .map(|index| layouts[(index + 1) % layouts.len()])
+        .unwrap_or(layouts[0]);
+
+    Some((window, next))
 }
 
 fn locale_info(locale: usize, kind: u32) -> Option<String> {
@@ -231,22 +236,25 @@ fn refresh_tray() {
     }
 }
 
+pub(crate) fn activate_keyboard_layout(window: HWND, layout: HKL) -> bool {
+    unsafe {
+        PostMessageW(
+            window,
+            WM_INPUTLANGCHANGEREQUEST,
+            WPARAM(0),
+            LPARAM(layout.0 as isize),
+        )
+        .is_ok()
+    }
+}
+
 fn switch_input_language_winapi() {
     let Some((window, next)) = next_keyboard_layout() else {
         return;
     };
 
-    unsafe {
-        if PostMessageW(
-            window,
-            WM_INPUTLANGCHANGEREQUEST,
-            WPARAM(0),
-            LPARAM(next.0 as isize),
-        )
-        .is_ok()
-        {
-            schedule_language_overlay();
-        }
+    if activate_keyboard_layout(window, next) {
+        schedule_language_overlay();
     }
 }
 
