@@ -78,14 +78,16 @@ The backed-up state contains:
 
 Use the built-in Windows PowerShell `Get-WinLanguageBarOption` and `Set-WinLanguageBarOption` cmdlets with `-NoProfile -NonInteractive`. Read the two boolean properties in a stable machine-readable text format. When applying the hidden state:
 
-1. Read and persist the original state before modifying Windows.
+1. Read and persist the original state before modifying Windows. If a CapsSwitch backup already exists from a previous run, reuse its original state instead of capturing the currently hidden state as the original.
 2. Call `Set-WinLanguageBarOption -UseLegacyLanguageBar`, explicitly passing the current `IsLegacySwitchingMode` value so it is not reset.
-3. Set `ShowStatus` to `3` (`Hidden`).
+3. Set `ShowStatus` to `3` (`Hidden`). Restore an absent original value during rollback by deleting `ShowStatus`, not by inventing a default.
 4. Verify the resulting state and mark the transaction applied only after both changes succeed.
 
 PowerShell failures, malformed output, and registry failures are nonfatal to the rest of CapsSwitch. An incomplete transaction is rolled back before normal startup continues. Hiding is attempted only when the tray icon was created successfully.
 
-On orderly Exit, and at startup when `hide_system_indicator = false`, restore the backup only if all current values still equal the values CapsSwitch applied. If any value differs, treat it as a user change and leave the current Windows state untouched. Clear the CapsSwitch backup after either outcome. An incomplete transaction found after a forced termination is restored using the same rule where possible; if Windows is already partially changed, restoration is limited to values that CapsSwitch recorded and can safely revert.
+On orderly Exit, and at startup when `hide_system_indicator = false`, restore an applied backup only if all current values still equal the values CapsSwitch applied. If any value differs, treat it as a user change and leave the current Windows state untouched. Clear the CapsSwitch backup after either outcome.
+
+For an incomplete transaction found after a forced termination, revert each setting independently only when its current value equals the corresponding CapsSwitch target value. Leave values that already match the original or have an unrelated external value untouched, then clear the incomplete backup. This makes crash recovery possible without treating every partial change as CapsSwitch-owned.
 
 The README will explain that the visual change can require signing out and back in because `ctfmon.exe` owns the language-bar UI. CapsSwitch will not force that sign-out.
 
