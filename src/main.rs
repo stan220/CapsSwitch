@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod tray;
 
 use config::{Config, SwitchMethod};
 use std::cell::{Cell, RefCell};
@@ -152,7 +153,7 @@ fn locale_info(locale: usize, kind: u32) -> Option<String> {
     }
 }
 
-fn language_name(layout: HKL) -> String {
+pub(crate) fn language_name(layout: HKL) -> String {
     let locale = layout.0 as usize & 0xffff;
 
     if locale & 0x3ff == 0x09 {
@@ -212,7 +213,7 @@ fn schedule_language_overlay() {
     }
 }
 
-fn current_keyboard_layout() -> Option<HKL> {
+pub(crate) fn current_keyboard_layout() -> Option<HKL> {
     unsafe {
         let window = GetForegroundWindow();
         if window.0.is_null() {
@@ -221,6 +222,12 @@ fn current_keyboard_layout() -> Option<HKL> {
 
         let thread_id = GetWindowThreadProcessId(window, None);
         Some(GetKeyboardLayout(thread_id))
+    }
+}
+
+fn refresh_tray() {
+    if let Some(layout) = current_keyboard_layout() {
+        tray::refresh(&language_name(layout));
     }
 }
 
@@ -454,7 +461,7 @@ fn update_overlay() {
     }
 }
 
-fn windows_accent_color() -> COLORREF {
+pub(crate) fn windows_accent_color() -> COLORREF {
     unsafe {
         let mut argb = 0;
         let mut opaque = BOOL(0);
@@ -466,7 +473,7 @@ fn windows_accent_color() -> COLORREF {
     }
 }
 
-fn contrasting_text_color(background: COLORREF) -> COLORREF {
+pub(crate) fn contrasting_text_color(background: COLORREF) -> COLORREF {
     let red = (background.0 & 0xff) as f32;
     let green = ((background.0 >> 8) & 0xff) as f32;
     let blue = ((background.0 >> 16) & 0xff) as f32;
@@ -560,6 +567,7 @@ unsafe extern "system" fn overlay_window_proc(
         ACTIVATION.with(|activation| activation.set(Some(Instant::now())));
         if let Some(layout) = current_keyboard_layout() {
             LAST_LAYOUT.with(|last| last.set(Some(layout)));
+            tray::refresh(&language_name(layout));
         }
         return LRESULT(0);
     }
@@ -577,6 +585,7 @@ unsafe extern "system" fn overlay_window_proc(
         WM_TIMER if wparam.0 == PENDING_LANGUAGE_TIMER_ID => {
             let _ = KillTimer(window, PENDING_LANGUAGE_TIMER_ID);
             if let Some(layout) = current_keyboard_layout() {
+                tray::refresh(&language_name(layout));
                 let changed = LAST_LAYOUT.with(|last| {
                     let previous = last.get();
                     last.set(Some(layout));
@@ -661,12 +670,18 @@ fn main() -> Result<()> {
             0,
         )?;
 
+        if CONFIG.get_or_init(Config::load).tray {
+            let _ = tray::create();
+            refresh_tray();
+        }
+
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
 
+        tray::destroy();
         let _ = UnhookWindowsHookEx(keyboard_hook_handle);
         let _ = UnhookWindowsHookEx(shell_hook);
         let _ = FreeLibrary(shell_library);

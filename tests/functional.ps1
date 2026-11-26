@@ -46,6 +46,27 @@ public static class NativeMethods
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowText(IntPtr window, StringBuilder text, int maximumLength);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NOTIFYICONIDENTIFIER
+    {
+        public int cbSize;
+        public IntPtr hWnd;
+        public uint uID;
+        public Guid guidItem;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT
+    {
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+    }
+
+    [DllImport("shell32.dll", PreserveSig = true)]
+    public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
 }
 }
 '@
@@ -85,6 +106,16 @@ function Test-ScheduledTask {
     return $LASTEXITCODE -eq 0
 }
 
+function Test-TrayIcon {
+    $identifier = [CapsSwitch.NativeMethods+NOTIFYICONIDENTIFIER]::new()
+    $identifier.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identifier)
+    $identifier.guidItem = [Guid]::Parse('6dd2b279-d70c-4f35-a69f-3f535cd9887b')
+    $rect = [CapsSwitch.NativeMethods+RECT]::new()
+    $result = [CapsSwitch.NativeMethods]::Shell_NotifyIconGetRect([ref]$identifier, [ref]$rect)
+
+    return $result -eq 0 -and $rect.right -gt $rect.left -and $rect.bottom -gt $rect.top
+}
+
 $packagePath = (Resolve-Path $PackageDirectory).Path
 $executablePath = Join-Path $packagePath 'caps-switch.exe'
 $dllPath = Join-Path $packagePath 'caps_switch_hook.dll'
@@ -118,6 +149,8 @@ function Start-CapsSwitch {
     Wait-Until {
         @(Get-Process -Name caps-switch -ErrorAction SilentlyContinue).Count -eq 1
     } 'exactly one CapsSwitch process'
+
+    Wait-Until { Test-TrayIcon } 'the CapsSwitch notification icon'
 }
 
 function Get-NotepadLayout {
