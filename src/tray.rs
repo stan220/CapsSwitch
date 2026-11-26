@@ -18,9 +18,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, GetCursorPos, GetForegroundWindow, GetSystemMetrics, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu,
-    HICON, ICONINFO, MF_CHECKED, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD,
-    WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowTextW,
+    TrackPopupMenu, HICON, ICONINFO, MF_CHECKED, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY,
+    TPM_RETURNCMD, WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const TRAY_CALLBACK: u32 = 0x8001;
@@ -134,6 +134,9 @@ pub(crate) fn create() -> Result<()> {
             None,
         )?
     };
+    unsafe {
+        let _ = SetWindowTextW(window, w!("??"));
+    }
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     if taskbar_created == 0 {
         unsafe {
@@ -183,6 +186,10 @@ pub(crate) fn refresh(language: &str) {
         return;
     }
 
+    let title: Vec<u16> = language.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let _ = SetWindowTextW(window, PCWSTR(title.as_ptr()));
+    }
     TRAY.with(|tray| {
         let mut tray = tray.borrow_mut();
         tray.icon = icon;

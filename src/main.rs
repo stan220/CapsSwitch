@@ -199,11 +199,7 @@ unsafe fn install_shell_hook() -> Result<(HMODULE, HHOOK)> {
     Ok((module, hook))
 }
 
-fn schedule_language_overlay() {
-    if !CONFIG.get_or_init(Config::load).overlay {
-        return;
-    }
-
+fn schedule_language_check() {
     let window = HWND(MESSAGE_TARGET.load(Ordering::Relaxed) as *mut core::ffi::c_void);
     if window.0.is_null() {
         return;
@@ -255,7 +251,7 @@ fn switch_input_language_winapi() {
     };
 
     if activate_keyboard_layout(window, next) {
-        schedule_language_overlay();
+        schedule_language_check();
     }
 }
 
@@ -310,7 +306,7 @@ fn close_previous_instance() -> bool {
         }
         let _ = PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
 
-        for _ in 0..100 {
+        for _ in 0..1500 {
             if FindWindowW(w!("CapsSwitchMessageTarget"), None).is_err() {
                 return true;
             }
@@ -558,15 +554,7 @@ unsafe extern "system" fn overlay_window_proc(
 
     let shell_message = SHELL_MESSAGE.load(Ordering::Relaxed);
     if shell_message != 0 && message == shell_message {
-        let should_schedule = ACTIVATION.with(|activation| {
-            activation
-                .get()
-                .is_some_and(|activated_at| activated_at.elapsed() > ACTIVATION_GRACE)
-        });
-
-        if should_schedule {
-            schedule_language_overlay();
-        }
+        schedule_language_check();
         return LRESULT(0);
     }
 
@@ -601,7 +589,12 @@ unsafe extern "system" fn overlay_window_proc(
                     previous.is_none_or(|previous| previous.0 != layout.0)
                 });
 
-                if changed {
+                let overlay_allowed = ACTIVATION.with(|activation| {
+                    activation
+                        .get()
+                        .is_some_and(|activated_at| activated_at.elapsed() > ACTIVATION_GRACE)
+                });
+                if changed && CONFIG.get_or_init(Config::load).overlay && overlay_allowed {
                     show_language_overlay(language_name(layout));
                 }
             }
@@ -652,7 +645,7 @@ fn main() -> Result<()> {
         }
         if !close_previous_instance() {
             let _ = CloseHandle(instance_mutex);
-            return Ok(());
+            return Err(Error::from_win32());
         }
 
         let message_target = create_message_target()?;

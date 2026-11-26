@@ -119,6 +119,17 @@ function Test-TrayIcon {
     return $result -eq 0 -and $rect.right -gt $rect.left -and $rect.bottom -gt $rect.top
 }
 
+function Get-TrayLanguage {
+    $window = [CapsSwitch.NativeMethods]::FindWindow('CapsSwitchTray', [NullString]::Value)
+    if ($window -eq [IntPtr]::Zero) {
+        return ''
+    }
+
+    $title = [Text.StringBuilder]::new(64)
+    [void][CapsSwitch.NativeMethods]::GetWindowText($window, $title, $title.Capacity)
+    return $title.ToString()
+}
+
 function Get-SystemIndicatorState {
     $options = Get-WinLanguageBarOption
     $showStatus = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Name 'ShowStatus' -ErrorAction SilentlyContinue
@@ -313,6 +324,19 @@ try {
         -not [CapsSwitch.NativeMethods]::IsWindowVisible($script:overlay)
     } 'the language overlay to disappear'
 
+    Write-Host 'Checking tray updates with the overlay disabled'
+    [IO.File]::WriteAllText($configPath, "method = `"winapi`"`noverlay = false`nautostart = false`ntray = true`nhide_system_indicator = false`n")
+    Start-CapsSwitch
+    $before = Get-NotepadLayout
+    $trayBefore = Get-TrayLanguage
+    [CapsSwitch.NativeMethods]::keybd_event(0x14, 0, 0, [UIntPtr]::Zero)
+    [CapsSwitch.NativeMethods]::keybd_event(0x14, 0, 2, [UIntPtr]::Zero)
+    Wait-Until { (Get-NotepadLayout) -ne $before } 'Caps Lock to switch the input language with the overlay disabled'
+    Wait-Until {
+        $language = Get-TrayLanguage
+        $language -ne $trayBefore -and $language -in @('ENG', 'РУС')
+    } 'the tray language to update with the overlay disabled'
+
     Write-Host 'Checking automatic indicator hiding and orderly restoration'
     [IO.File]::WriteAllText($configPath, "method = `"winapi`"`noverlay = true`nautostart = false`ntray = true`nhide_system_indicator = true`n")
     Start-CapsSwitch
@@ -322,6 +346,8 @@ try {
         ShowStatus = 3
     }
     Wait-SystemIndicatorState $hiddenIndicatorState 'the hidden system indicator state'
+    Start-CapsSwitch
+    Wait-SystemIndicatorState $hiddenIndicatorState 'the hidden system indicator state after instance replacement'
     Stop-CapsSwitchGracefully
     Wait-SystemIndicatorState $originalIndicatorState 'system indicator restoration after orderly exit'
 

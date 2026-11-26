@@ -1,15 +1,20 @@
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use windows::core::{w, Error, Result, PCWSTR};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD,
     REG_OPTION_NON_VOLATILE, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const BACKUP_PATH: PCWSTR = w!("Software\\CapsSwitch\\SystemIndicator");
+const BACKUP_VALUE: PCWSTR = w!("State");
+const BACKUP_VERSION: u32 = 1;
+const BACKUP_SIZE: usize = 40;
 const LANG_BAR_PATH: PCWSTR = w!("Software\\Microsoft\\CTF\\LangBar");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,6 +64,14 @@ fn recovery_state(
     }
 }
 
+fn restoration_backup(backup: &Backup, current: &IndicatorState) -> Backup {
+    let mut checkpoint = *backup;
+    if checkpoint.complete && current == &checkpoint.applied {
+        checkpoint.complete = false;
+    }
+    checkpoint
+}
+
 fn registry_error(status: WIN32_ERROR) -> Result<()> {
     if status == ERROR_SUCCESS {
         Ok(())
@@ -91,12 +104,64 @@ fn read_dword(key: HKEY, name: PCWSTR) -> Result<Option<u32>> {
     }
 }
 
-fn required_dword(key: HKEY, name: PCWSTR) -> Result<u32> {
-    read_dword(key, name)?.ok_or_else(Error::from_win32)
+fn encode_backup(backup: &Backup) -> [u8; BACKUP_SIZE] {
+    let fields = [
+        BACKUP_VERSION,
+        backup.original.legacy_language_bar.into(),
+        backup.original.legacy_switching_mode.into(),
+        backup.original.show_status.is_some().into(),
+        backup.original.show_status.unwrap_or(0),
+        backup.applied.legacy_language_bar.into(),
+        backup.applied.legacy_switching_mode.into(),
+        backup.applied.show_status.is_some().into(),
+        backup.applied.show_status.unwrap_or(0),
+        backup.complete.into(),
+    ];
+    let mut bytes = [0u8; BACKUP_SIZE];
+    for (chunk, value) in bytes.chunks_exact_mut(4).zip(fields) {
+        chunk.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
 }
 
-fn required_bool(key: HKEY, name: PCWSTR) -> Result<bool> {
-    Ok(required_dword(key, name)? != 0)
+fn decode_backup(bytes: &[u8]) -> Option<Backup> {
+    if bytes.len() != BACKUP_SIZE {
+        return None;
+    }
+    let mut fields = [0u32; BACKUP_SIZE / 4];
+    for (field, chunk) in fields.iter_mut().zip(bytes.chunks_exact(4)) {
+        *field = u32::from_le_bytes(chunk.try_into().ok()?);
+    }
+    if fields[0] != BACKUP_VERSION {
+        return None;
+    }
+
+    fn boolean(value: u32) -> Option<bool> {
+        match value {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn state(fields: &[u32]) -> Option<IndicatorState> {
+        let show_status = match fields[2] {
+            0 if fields[3] == 0 => None,
+            1 => Some(fields[3]),
+            _ => return None,
+        };
+        Some(IndicatorState {
+            legacy_language_bar: boolean(fields[0])?,
+            legacy_switching_mode: boolean(fields[1])?,
+            show_status,
+        })
+    }
+
+    Some(Backup {
+        original: state(&fields[1..5])?,
+        applied: state(&fields[5..9])?,
+        complete: boolean(fields[9])?,
+    })
 }
 
 fn load_backup() -> Result<Option<Backup>> {
@@ -110,34 +175,35 @@ fn load_backup() -> Result<Option<Backup>> {
         key
     };
 
-    let backup = (|| {
-        let read_state = |prefix: &str| -> Result<IndicatorState> {
-            let name = |suffix: &str| {
-                let value = format!("{prefix}{suffix}\0");
-                value.encode_utf16().collect::<Vec<u16>>()
-            };
-            let show_status_exists = required_bool(key, PCWSTR(name("ShowStatusExists").as_ptr()))?;
-            Ok(IndicatorState {
-                legacy_language_bar: required_bool(key, PCWSTR(name("Legacy").as_ptr()))?,
-                legacy_switching_mode: required_bool(key, PCWSTR(name("Switching").as_ptr()))?,
-                show_status: if show_status_exists {
-                    Some(required_dword(key, PCWSTR(name("ShowStatus").as_ptr()))?)
-                } else {
-                    None
-                },
-            })
-        };
-
-        Ok(Some(Backup {
-            original: read_state("Original")?,
-            applied: read_state("Applied")?,
-            complete: required_bool(key, w!("Complete"))?,
-        }))
-    })();
-    unsafe {
+    let backup = unsafe {
+        let mut kind = REG_VALUE_TYPE::default();
+        let mut bytes = [0u8; BACKUP_SIZE];
+        let mut size = BACKUP_SIZE as u32;
+        let status = RegQueryValueExW(
+            key,
+            BACKUP_VALUE,
+            None,
+            Some(&mut kind),
+            Some(bytes.as_mut_ptr()),
+            Some(&mut size),
+        );
         let _ = RegCloseKey(key);
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if status == ERROR_MORE_DATA {
+            clear_backup()?;
+            return Ok(None);
+        }
+        registry_error(status)?;
+        (kind == REG_BINARY && size == BACKUP_SIZE as u32)
+            .then(|| decode_backup(&bytes))
+            .flatten()
+    };
+    if backup.is_none() {
+        clear_backup()?;
     }
-    backup
+    Ok(backup)
 }
 
 fn set_dword(key: HKEY, name: PCWSTR, value: u32) -> Result<()> {
@@ -164,35 +230,14 @@ fn save_backup(backup: &Backup) -> Result<()> {
         );
         registry_error(status)?;
 
-        let result = (|| {
-            for (prefix, state) in [("Original", backup.original), ("Applied", backup.applied)] {
-                let name = |suffix: &str| {
-                    let value = format!("{prefix}{suffix}\0");
-                    value.encode_utf16().collect::<Vec<u16>>()
-                };
-                set_dword(
-                    key,
-                    PCWSTR(name("Legacy").as_ptr()),
-                    state.legacy_language_bar.into(),
-                )?;
-                set_dword(
-                    key,
-                    PCWSTR(name("Switching").as_ptr()),
-                    state.legacy_switching_mode.into(),
-                )?;
-                set_dword(
-                    key,
-                    PCWSTR(name("ShowStatusExists").as_ptr()),
-                    state.show_status.is_some().into(),
-                )?;
-                set_dword(
-                    key,
-                    PCWSTR(name("ShowStatus").as_ptr()),
-                    state.show_status.unwrap_or(0),
-                )?;
-            }
-            set_dword(key, w!("Complete"), backup.complete.into())
-        })();
+        let bytes = encode_backup(backup);
+        let result = registry_error(RegSetValueExW(
+            key,
+            BACKUP_VALUE,
+            0,
+            REG_BINARY,
+            Some(&bytes),
+        ));
         let _ = RegCloseKey(key);
         result
     }
@@ -229,8 +274,9 @@ fn should_hide(requested: bool, tray_ready: bool) -> bool {
 }
 
 fn run_powershell(command: &str) -> Result<String> {
+    let command = format!("$ErrorActionPreference = 'Stop'; {command}");
     let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", command])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
         .creation_flags(CREATE_NO_WINDOW.0)
         .output()?;
     if !output.status.success() {
@@ -241,7 +287,7 @@ fn run_powershell(command: &str) -> Result<String> {
 
 fn read_language_bar_options() -> Result<(bool, bool)> {
     let output = run_powershell(
-        "$o = Get-WinLanguageBarOption; '{0};{1}' -f [int]$o.IsLegacyLanguageBar, [int]$o.IsLegacySwitchingMode",
+        "$o = Get-WinLanguageBarOption -ErrorAction Stop; if ($null -eq $o -or $null -eq $o.IsLegacyLanguageBar -or $null -eq $o.IsLegacySwitchingMode) { throw 'Invalid language bar state' }; '{0};{1}' -f [int]$o.IsLegacyLanguageBar, [int]$o.IsLegacySwitchingMode",
     )?;
     parse_language_bar_output(&output)
 }
@@ -250,7 +296,7 @@ fn set_language_bar_options(legacy: bool, switching: bool) -> Result<()> {
     let legacy_argument = if legacy { "-UseLegacyLanguageBar " } else { "" };
     let switching_argument = if switching { "$true" } else { "$false" };
     run_powershell(&format!(
-        "Set-WinLanguageBarOption {legacy_argument}-UseLegacySwitchMode:{switching_argument}"
+        "Set-WinLanguageBarOption -ErrorAction Stop {legacy_argument}-UseLegacySwitchMode:{switching_argument}"
     ))?;
     Ok(())
 }
@@ -326,7 +372,16 @@ fn restore_result() -> Result<()> {
         return Ok(());
     };
     let current = read_current_state()?;
-    let recovered = recovery_state(&backup.original, &backup.applied, &current, backup.complete);
+    let checkpoint = restoration_backup(&backup, &current);
+    if checkpoint.complete != backup.complete {
+        save_backup(&checkpoint)?;
+    }
+    let recovered = recovery_state(
+        &checkpoint.original,
+        &checkpoint.applied,
+        &current,
+        checkpoint.complete,
+    );
     if recovered != current {
         apply_state(recovered)?;
     }
@@ -379,7 +434,10 @@ fn configure_result(requested: bool, tray_ready: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_language_bar_output, recovery_state, should_hide, IndicatorState};
+    use super::{
+        decode_backup, encode_backup, parse_language_bar_output, recovery_state,
+        restoration_backup, run_powershell, should_hide, Backup, IndicatorState,
+    };
 
     fn state(legacy: bool, switching: bool, show_status: Option<u32>) -> IndicatorState {
         IndicatorState {
@@ -463,5 +521,39 @@ mod tests {
         assert!(!should_hide(false, true));
         assert!(!should_hide(true, false));
         assert!(should_hide(true, true));
+    }
+
+    #[test]
+    fn backup_encoding_round_trip() {
+        let backup = Backup {
+            original: state(false, true, None),
+            applied: state(true, true, Some(3)),
+            complete: true,
+        };
+
+        assert_eq!(decode_backup(&encode_backup(&backup)), Some(backup));
+    }
+
+    #[test]
+    fn malformed_backup_encoding_is_rejected() {
+        assert_eq!(decode_backup(&[0; 12]), None);
+    }
+
+    #[test]
+    fn complete_restore_enters_incomplete_checkpoint() {
+        let backup = Backup {
+            original: state(false, true, Some(4)),
+            applied: state(true, true, Some(3)),
+            complete: true,
+        };
+
+        let checkpoint = restoration_backup(&backup, &backup.applied);
+
+        assert!(!checkpoint.complete);
+    }
+
+    #[test]
+    fn powershell_non_terminating_error_is_failure() {
+        assert!(run_powershell("Write-Error 'simulated'").is_err());
     }
 }
