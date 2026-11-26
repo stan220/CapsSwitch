@@ -2,3 +2,5 @@
 method = "winapi"
 overlay = true
 autostart = true
+tray = true
+hide_system_indicator = false

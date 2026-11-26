@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
+mod config;
+
+use config::{Config, SwitchMethod};
 use std::cell::{Cell, RefCell};
-use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -55,18 +57,12 @@ static CAPS_MESSAGE: AtomicU32 = AtomicU32::new(0);
 static SHELL_MESSAGE: AtomicU32 = AtomicU32::new(0);
 static ACTIVATION_MESSAGE: AtomicU32 = AtomicU32::new(0);
 static MESSAGE_TARGET: AtomicIsize = AtomicIsize::new(0);
-static OVERLAY_ENABLED: OnceLock<bool> = OnceLock::new();
-static SWITCH_METHOD: OnceLock<SwitchMethod> = OnceLock::new();
+static CONFIG: OnceLock<Config> = OnceLock::new();
 
 thread_local! {
     static OVERLAY: RefCell<Overlay> = RefCell::new(Overlay::default());
     static ACTIVATION: Cell<Option<Instant>> = const { Cell::new(None) };
     static LAST_LAYOUT: Cell<Option<HKL>> = const { Cell::new(None) };
-}
-
-enum SwitchMethod {
-    WinApi,
-    AltShift,
 }
 
 struct Overlay {
@@ -83,40 +79,6 @@ impl Default for Overlay {
             started_at: Instant::now(),
         }
     }
-}
-
-fn read_config_value(name: &str) -> Option<String> {
-    let config = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|dir| dir.join("config.toml")))
-        .and_then(|path| fs::read_to_string(path).ok())?;
-
-    config.lines().find_map(|line| {
-        let line = line.split('#').next()?.trim();
-        let (key, value) = line.split_once('=')?;
-
-        (key.trim() == name).then(|| {
-            value
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'')
-                .to_string()
-        })
-    })
-}
-
-fn read_switch_method() -> SwitchMethod {
-    match read_config_value("method").as_deref() {
-        Some("alt_shift") => SwitchMethod::AltShift,
-        _ => SwitchMethod::WinApi,
-    }
-}
-
-fn read_overlay_enabled() -> bool {
-    !matches!(read_config_value("overlay").as_deref(), Some("false"))
-}
-
-fn read_autostart_enabled() -> bool {
-    !matches!(read_config_value("autostart").as_deref(), Some("false"))
 }
 
 fn configure_autostart(enabled: bool) {
@@ -231,7 +193,7 @@ unsafe fn install_shell_hook() -> Result<(HMODULE, HHOOK)> {
 }
 
 fn schedule_language_overlay() {
-    if !*OVERLAY_ENABLED.get_or_init(read_overlay_enabled) {
+    if !CONFIG.get_or_init(Config::load).overlay {
         return;
     }
 
@@ -310,7 +272,7 @@ fn switch_input_language_alt_shift() {
 }
 
 fn switch_input_language() {
-    match SWITCH_METHOD.get_or_init(read_switch_method) {
+    match CONFIG.get_or_init(Config::load).method {
         SwitchMethod::WinApi => switch_input_language_winapi(),
         SwitchMethod::AltShift => switch_input_language_alt_shift(),
     }
@@ -661,7 +623,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 }
 
 fn main() -> Result<()> {
-    configure_autostart(read_autostart_enabled());
+    configure_autostart(CONFIG.get_or_init(Config::load).autostart);
 
     unsafe {
         let instance_mutex = CreateMutexW(None, false, w!("Local\\CapsSwitch"))?;
