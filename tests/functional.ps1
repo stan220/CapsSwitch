@@ -119,6 +119,52 @@ function Test-TrayIcon {
     return $result -eq 0 -and $rect.right -gt $rect.left -and $rect.bottom -gt $rect.top
 }
 
+function Get-SystemIndicatorState {
+    $options = Get-WinLanguageBarOption
+    $showStatus = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Name 'ShowStatus' -ErrorAction SilentlyContinue
+    return [PSCustomObject]@{
+        Legacy = [bool]$options.IsLegacyLanguageBar
+        Switching = [bool]$options.IsLegacySwitchingMode
+        ShowStatus = $showStatus
+    }
+}
+
+function Test-SystemIndicatorState {
+    param([PSCustomObject]$Expected)
+
+    $current = Get-SystemIndicatorState
+    return $current.Legacy -eq $Expected.Legacy -and
+        $current.Switching -eq $Expected.Switching -and
+        $current.ShowStatus -eq $Expected.ShowStatus
+}
+
+function Wait-SystemIndicatorState {
+    param(
+        [PSCustomObject]$Expected,
+        [string]$Description
+    )
+
+    Wait-Until { Test-SystemIndicatorState $Expected } $Description
+}
+
+function Restore-SystemIndicatorState {
+    param([PSCustomObject]$State)
+
+    $legacyArguments = @{}
+    if ($State.Legacy) {
+        $legacyArguments.UseLegacyLanguageBar = $true
+    }
+    Set-WinLanguageBarOption @legacyArguments -UseLegacySwitchMode:([bool]$State.Switching)
+
+    if ($null -eq $State.ShowStatus) {
+        Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Name 'ShowStatus' -ErrorAction SilentlyContinue
+    }
+    else {
+        New-Item -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Force | Out-Null
+        Set-ItemProperty -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Name 'ShowStatus' -Value $State.ShowStatus
+    }
+}
+
 $packagePath = (Resolve-Path $PackageDirectory).Path
 $executablePath = Join-Path $packagePath 'caps-switch.exe'
 $dllPath = Join-Path $packagePath 'caps_switch_hook.dll'
@@ -132,6 +178,7 @@ $script:app = $null
 $notepad = $null
 $originalLanguages = $null
 $originalConfig = $null
+$originalIndicatorState = $null
 
 function Start-CapsSwitch {
     $previous = $script:app
@@ -176,6 +223,7 @@ function Get-NotepadLayout {
 try {
     $originalConfig = [IO.File]::ReadAllText($configPath)
     $originalLanguages = Get-WinUserLanguageList
+    $originalIndicatorState = Get-SystemIndicatorState
 
     $testLanguages = New-WinUserLanguageList en-US
     $testLanguages.Add('ru-RU')
@@ -199,6 +247,7 @@ try {
     Write-Host 'Checking startup and autostart creation'
     Start-CapsSwitch
     Wait-Until { Test-ScheduledTask } 'the CapsSwitch scheduled task to be created'
+    Assert-True (Test-SystemIndicatorState $originalIndicatorState) 'Default startup changed the Windows input indicator settings.'
 
     $task = & schtasks.exe /Query /TN CapsSwitch /V /FO CSV | ConvertFrom-Csv
     Assert-True ($task.'Task To Run'.Contains($executablePath, [StringComparison]::OrdinalIgnoreCase)) 'The scheduled task does not point to the installed executable.'
@@ -264,6 +313,29 @@ try {
         -not [CapsSwitch.NativeMethods]::IsWindowVisible($script:overlay)
     } 'the language overlay to disappear'
 
+    Write-Host 'Checking automatic indicator hiding and orderly restoration'
+    [IO.File]::WriteAllText($configPath, "method = `"winapi`"`noverlay = true`nautostart = false`ntray = true`nhide_system_indicator = true`n")
+    Start-CapsSwitch
+    $hiddenIndicatorState = [PSCustomObject]@{
+        Legacy = $true
+        Switching = $originalIndicatorState.Switching
+        ShowStatus = 3
+    }
+    Wait-SystemIndicatorState $hiddenIndicatorState 'the hidden system indicator state'
+    Stop-CapsSwitchGracefully
+    Wait-SystemIndicatorState $originalIndicatorState 'system indicator restoration after orderly exit'
+
+    Write-Host 'Checking restoration after forced termination'
+    Start-CapsSwitch
+    Wait-SystemIndicatorState $hiddenIndicatorState 'the hidden system indicator state before forced termination'
+    Stop-Process -Id $script:app.Id -Force
+    Wait-Until { $script:app.HasExited } 'CapsSwitch to terminate forcibly'
+
+    [IO.File]::WriteAllText($configPath, "method = `"winapi`"`noverlay = true`nautostart = false`ntray = true`nhide_system_indicator = false`n")
+    Start-CapsSwitch
+    Wait-SystemIndicatorState $originalIndicatorState 'system indicator restoration after forced termination'
+    Stop-CapsSwitchGracefully
+
     Write-Host 'All functional checks passed.'
 }
 finally {
@@ -281,6 +353,10 @@ finally {
     if ($null -ne $originalLanguages) {
         Set-WinUserLanguageList -LanguageList $originalLanguages -Force
     }
+    if ($null -ne $originalIndicatorState) {
+        Restore-SystemIndicatorState $originalIndicatorState
+    }
+    Remove-Item -Path 'HKCU:\Software\CapsSwitch\SystemIndicator' -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $global:LASTEXITCODE = 0

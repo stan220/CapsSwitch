@@ -679,10 +679,17 @@ fn main() -> Result<()> {
             0,
         )?;
 
+        let mut tray_ready = false;
         if CONFIG.get_or_init(Config::load).tray {
-            let _ = tray::create();
-            refresh_tray();
+            tray_ready = tray::create().is_ok();
+            if tray_ready {
+                refresh_tray();
+            }
         }
+        system_indicator::configure(
+            CONFIG.get_or_init(Config::load).hide_system_indicator,
+            tray_ready,
+        );
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
@@ -691,6 +698,7 @@ fn main() -> Result<()> {
         }
 
         tray::destroy();
+        system_indicator::restore();
         let _ = UnhookWindowsHookEx(keyboard_hook_handle);
         let _ = UnhookWindowsHookEx(shell_hook);
         let _ = FreeLibrary(shell_library);
