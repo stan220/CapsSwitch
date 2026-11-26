@@ -67,8 +67,15 @@ fn notification_data(window: HWND, icon: HICON, language: &str) -> NOTIFYICONDAT
     };
 
     let tooltip = format!("CapsSwitch: {language}");
-    let wide: Vec<u16> = tooltip.encode_utf16().take(data.szTip.len() - 1).collect();
-    data.szTip[..wide.len()].copy_from_slice(&wide);
+    let wide: Vec<u16> = tooltip.encode_utf16().take(127).collect();
+    for (index, character) in wide.iter().enumerate() {
+        unsafe {
+            std::ptr::addr_of_mut!(data.szTip)
+                .cast::<u16>()
+                .add(index)
+                .write_unaligned(*character);
+        }
+    }
     data
 }
 
