@@ -39,6 +39,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Test
+        run: cargo test --locked --target ${{ matrix.target }}
+
       - name: Build
         run: cargo build --locked --release --target ${{ matrix.target }}
 
