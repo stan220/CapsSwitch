@@ -130,9 +130,17 @@ function Get-TrayLanguage {
     return $title.ToString()
 }
 
+function Get-ShowStatus {
+    $langBar = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -ErrorAction SilentlyContinue
+    if ($null -ne $langBar -and $langBar.PSObject.Properties.Name -contains 'ShowStatus') {
+        return $langBar.ShowStatus
+    }
+    return $null
+}
+
 function Get-SystemIndicatorState {
     $options = Get-WinLanguageBarOption
-    $showStatus = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Name 'ShowStatus' -ErrorAction SilentlyContinue
+    $showStatus = Get-ShowStatus
     return [PSCustomObject]@{
         Legacy = [bool]$options.IsLegacyLanguageBar
         Switching = [bool]$options.IsLegacySwitchingMode
@@ -168,7 +176,9 @@ function Restore-SystemIndicatorState {
     Set-WinLanguageBarOption @legacyArguments -UseLegacySwitchMode:([bool]$State.Switching)
 
     if ($null -eq $State.ShowStatus) {
-        Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Name 'ShowStatus' -ErrorAction SilentlyContinue
+        if ($null -ne (Get-ShowStatus)) {
+            Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Name 'ShowStatus'
+        }
     }
     else {
         New-Item -Path 'HKCU:\Software\Microsoft\CTF\LangBar' -Force | Out-Null
